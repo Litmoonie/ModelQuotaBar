@@ -42,11 +42,14 @@ The Keychain service name is `io.github.litmoonie.modelquotabar`.
 
 ## Network Access
 
-The only network request currently made by the app is the optional DeepSeek balance request described above.
+The Claude integration makes no network requests. The app's only network
+request is the optional DeepSeek balance query described above.
 
 ## Data Storage
 
 - Codex quota values are read from existing local logs and kept only in app memory.
+- Claude quota snapshots are stored in `~/Library/Application Support/ModelQuotaBar/claude-quota.json`.
+  An empty `claude-quota.lock` file in the same directory coordinates concurrent updates.
 - DeepSeek API key is stored in macOS Keychain.
 - The app does not create a local database.
 - The app does not send analytics.

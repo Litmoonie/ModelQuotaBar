@@ -16,6 +16,7 @@ let package = Package(
         .executableTarget(
             name: "ModelQuotaBar",
             dependencies: ["ModelQuotaCore"]
-        )
+        ),
+        .testTarget(name: "ModelQuotaCoreTests", dependencies: ["ModelQuotaCore"])
     ]
 )

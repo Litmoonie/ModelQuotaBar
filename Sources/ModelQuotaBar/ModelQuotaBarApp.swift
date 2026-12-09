@@ -6,6 +6,15 @@ import Foundation
 @MainActor
 final class ModelQuotaBarApp: NSObject, NSApplicationDelegate {
     private let statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
+    private let codexFiveHourItem = disabledItem("")
+    private let claudeFiveHourItem = disabledItem("")
+    private let codexWeeklyItem = disabledItem("")
+    private let claudeWeeklyItem = disabledItem("")
+    private let claudeUpdatedItem = disabledItem("")
+    private let deepSeekBalanceItem = disabledItem("")
+    private let logErrorItem = disabledItem("")
+    private let logErrorSeparator = NSMenuItem.separator()
+    private let rateLimitReader = RateLimitReader()
     private let deepSeekCoordinator = DeepSeekStatusCoordinator()
     private let codexRefreshInterval: TimeInterval = 10
     private let deepSeekAutoRefreshInterval: TimeInterval = 300
@@ -45,6 +54,7 @@ final class ModelQuotaBarApp: NSObject, NSApplicationDelegate {
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         statusItem.button?.title = "Codex ..."
+        installMenu()
         performRefresh(forceDeepSeek: true)
         timer = Timer.scheduledTimer(
             timeInterval: codexRefreshInterval,
@@ -68,8 +78,8 @@ final class ModelQuotaBarApp: NSObject, NSApplicationDelegate {
 
         refreshTask?.cancel()
         refreshTask = Task {
-            async let localQuotas = Task.detached(priority: .utility) {
-                (Result { try RateLimitReader().latestSnapshot() }, ClaudeQuota.read())
+            async let localQuotas = Task.detached(priority: .utility) { [rateLimitReader] in
+                (Result { try rateLimitReader.latestSnapshot() }, ClaudeQuota.read())
             }.value
             let (result, nextClaudeQuota) = await localQuotas
 
@@ -88,7 +98,7 @@ final class ModelQuotaBarApp: NSObject, NSApplicationDelegate {
 
             claudeQuota = nextClaudeQuota
             statusItem.button?.title = statusTitle()
-            rebuildMenu()
+            updateMenu()
         }
     }
 
@@ -96,7 +106,7 @@ final class ModelQuotaBarApp: NSObject, NSApplicationDelegate {
         if force {
             deepSeekRefreshTask?.cancel()
             deepSeekState = .loading
-            rebuildMenu()
+            updateMenu()
         } else {
             guard deepSeekRefreshTask == nil else { return }
             if let lastDeepSeekRefresh,
@@ -111,7 +121,7 @@ final class ModelQuotaBarApp: NSObject, NSApplicationDelegate {
             deepSeekState = nextState
             lastDeepSeekRefresh = Date()
             deepSeekRefreshTask = nil
-            rebuildMenu()
+            updateMenu()
         }
     }
 
@@ -120,37 +130,49 @@ final class ModelQuotaBarApp: NSObject, NSApplicationDelegate {
         guard let claudeQuota else {
             return codex.map { "Codex \($0)%" } ?? "Codex --"
         }
-        let claude = claudeQuota.fiveHour?.remainingPercent().map(String.init) ?? "--"
+        let claude = claudeQuota.fiveHour.map { String($0.display().remainingPercent) } ?? "--"
         return "CX \(codex ?? "--") · CC \(claude)"
     }
 
-    private func rebuildMenu() {
+    private func installMenu() {
         let menu = NSMenu()
         menu.autoenablesItems = false
-
-        if let claudeQuota {
-            let codex = quotaPercent(latestSnapshot?.primary.remainingPercent)
-            let claude = quotaPercent(claudeQuota.fiveHour?.remainingPercent())
-            menu.addItem(disabledItem("Codex 5-hour remaining \(codex)"))
-            menu.addItem(disabledItem("Claude 5-hour remaining \(claude)"))
+        for item in [codexFiveHourItem, claudeFiveHourItem, codexWeeklyItem,
+                     claudeWeeklyItem, claudeUpdatedItem, deepSeekBalanceItem,
+                     .separator(), logErrorItem, logErrorSeparator] {
+            menu.addItem(item)
         }
-        let weeklyQuota = quotaPercent(latestSnapshot?.secondary?.remainingPercent)
-        menu.addItem(disabledItem("Codex weekly \(weeklyQuota)"))
-        if let claudeQuota {
-            let weekly = quotaPercent(claudeQuota.sevenDay?.remainingPercent())
-            menu.addItem(disabledItem("Claude weekly \(weekly)"))
-        }
-        menu.addItem(deepSeekItem("DS balance \(deepSeekState.balance.display)", value: deepSeekState.balance))
-        menu.addItem(.separator())
-
-        if let latestError {
-            menu.addItem(disabledItem(latestError.localizedDescription))
-            menu.addItem(.separator())
-        }
-
         menu.addItem(actionItem("Refresh", #selector(refresh)))
         menu.addItem(actionItem("Quit", #selector(quit)))
+        deepSeekBalanceItem.target = self
+        updateMenu()
         statusItem.menu = menu
+    }
+
+    private func updateMenu() {
+        let now = Date()
+        let hasClaudeQuota = claudeQuota != nil
+        claudeFiveHourItem.isHidden = !hasClaudeQuota
+        claudeWeeklyItem.isHidden = !hasClaudeQuota
+        claudeUpdatedItem.isHidden = !hasClaudeQuota
+
+        if let claudeQuota {
+            let claude = menuQuota(claudeQuota.fiveHour, now: now)
+            let weekly = menuQuota(claudeQuota.sevenDay, now: now)
+            let age = claudeUpdateAge(since: claudeQuota.capturedDate, now: now)
+            claudeFiveHourItem.title = "Claude 5-hour remaining \(claude)"
+            claudeWeeklyItem.title = "Claude weekly \(weekly)"
+            claudeUpdatedItem.title = "Claude updated \(age)"
+        }
+        codexFiveHourItem.title = "Codex 5-hour remaining \(menuQuota(latestSnapshot?.primary, now: now))"
+        codexWeeklyItem.title = "Codex weekly \(menuQuota(latestSnapshot?.secondary, now: now))"
+        let balance = deepSeekState.balance
+        deepSeekBalanceItem.title = "DS balance \(balance.display)"
+        deepSeekBalanceItem.action = balance.action == .setAPIKey ? #selector(setDeepSeekAPIKey) : nil
+        deepSeekBalanceItem.isEnabled = deepSeekBalanceItem.action != nil
+        logErrorItem.title = latestError?.localizedDescription ?? ""
+        logErrorItem.isHidden = latestError == nil
+        logErrorSeparator.isHidden = latestError == nil
     }
 
     @objc func setDeepSeekAPIKey() {
@@ -176,9 +198,7 @@ final class ModelQuotaBarApp: NSObject, NSApplicationDelegate {
 
         do {
             try DeepSeekAPIKeyStore.saveAPIKey(apiKey)
-            deepSeekState = .loading
             lastDeepSeekRefresh = nil
-            rebuildMenu()
             performRefresh(forceDeepSeek: true)
         } catch {
             NSAlert(error: error).runModal()
@@ -211,73 +231,7 @@ private func printSnapshotAndExit() -> Never {
 
 private func runSelfTestAndExit() -> Never {
     do {
-        let root = FileManager.default.temporaryDirectory
-            .appendingPathComponent(UUID().uuidString)
-            .appendingPathComponent("sessions")
-        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
-        defer { try? FileManager.default.removeItem(at: root.deletingLastPathComponent()) }
-
-        let file = root.appendingPathComponent("session.jsonl")
-        let lines = [
-            #"{"timestamp":"2026-06-16T00:00:00.000Z","type":"event_msg","payload":{"type":"token_count","rate_limits":{"primary":{"used_percent":70,"window_minutes":300,"resets_at":1781616753},"secondary":{"used_percent":10,"window_minutes":10080,"resets_at":1781793973},"plan_type":"plus"}}}"#,
-            #"{"timestamp":"2026-06-16T00:01:00.000Z","type":"event_msg","payload":{"type":"token_count","rate_limits":{"limit_id":"codex","primary":{"used_percent":78,"window_minutes":300,"resets_at":1781616753},"secondary":{"used_percent":18,"window_minutes":10080,"resets_at":1781793973},"plan_type":"plus"}}}"#,
-            #"{"timestamp":"2026-06-16T00:02:00.000Z","payload":{"rate_limits":{"limit_id":"alternate-model","primary":{"used_percent":90}}}}"#,
-            #"{"timestamp":"2026-06-16T00:03:00.000Z","payload":{"rate_limits":{"limit_id":"codex","primary":{"used_percent":"NaN"}}}}"#
-        ].joined(separator: "\n")
-        try lines.write(to: file, atomically: true, encoding: .utf8)
-
-        // One second after primary.resets_at, so the self-test covers inferred reset behavior.
-        let now = Date(timeIntervalSince1970: 1_781_616_754)
-        let snapshot = try RateLimitReader(sessionsDirectory: root).latestSnapshot(now: now)
-        try check(snapshot.primary.remainingPercent == 99, "expected inferred 99%, got \(snapshot.primary.remainingPercent)%")
-        try check(snapshot.primary.resetInferred, "expected primary reset to be inferred")
-        try check(snapshot.secondary?.remainingPercent == 82, "expected 82% weekly")
-        try check(snapshot.planType == "plus", "expected plus plan")
-
-        let claudeURL = root.appendingPathComponent("claude-quota.json")
-        try check(ClaudeQuota.read(from: claudeURL) == nil, "expected Claude to start disabled")
-        let claudeInput = #"{"cwd":"private-path","rate_limits":{"five_hour":{"used_percentage":42.25,"resets_at":1781616755},"seven_day":{"used_percentage":18,"resets_at":1781616754}}}"#
-        try ClaudeQuota.capture(Data(claudeInput.utf8), to: claudeURL, now: now)
-        try ClaudeQuota.capture(Data("{}".utf8), to: claudeURL, now: now)
-        let claude = ClaudeQuota.read(from: claudeURL)
-        try check(claude?.fiveHour?.remainingPercent(now: now) == 58, "expected 58% Claude 5-hour")
-        try check(claude?.sevenDay?.remainingPercent(now: now) == nil, "expected expired Claude week to be unavailable")
-        let storedClaude = try String(contentsOf: claudeURL, encoding: .utf8)
-        try check(!storedClaude.contains("private-path"), "expected quota-only Claude snapshot")
-        let weeklyOnly = #"{"rate_limits":{"seven_day":{"used_percentage":18,"resets_at":1781793973}}}"#
-        try ClaudeQuota.capture(Data(weeklyOnly.utf8), to: claudeURL, now: now)
-        let claudeWeekly = ClaudeQuota.read(from: claudeURL)
-        try check(claudeWeekly?.fiveHour == nil, "expected missing Claude 5-hour window")
-        try check(claudeWeekly?.sevenDay?.remainingPercent(now: now) == 82, "expected 82% Claude weekly")
-        let malformedWindow = #"{"rate_limits":{"five_hour":{"used_percentage":22},"seven_day":{"used_percentage":15,"resets_at":1781793973}}}"#
-        try ClaudeQuota.capture(Data(malformedWindow.utf8), to: claudeURL, now: now)
-        let partialClaude = ClaudeQuota.read(from: claudeURL)
-        try check(partialClaude?.fiveHour == nil, "expected malformed Claude 5-hour window to be skipped")
-        try check(partialClaude?.sevenDay?.remainingPercent(now: now) == 85, "expected valid Claude weekly despite malformed 5-hour window")
-
-        let deepSeekBalanceJSON = #"""
-        {
-          "is_available": true,
-          "balance_infos": [
-            {
-              "currency": "USD",
-              "total_balance": "4.20",
-              "granted_balance": "0.00",
-              "topped_up_balance": "4.20"
-            },
-            {
-              "currency": "CNY",
-              "total_balance": "32.15",
-              "granted_balance": "0.00",
-              "topped_up_balance": "32.15"
-            }
-          ]
-        }
-        """#
-        let deepSeekBalance = try DeepSeekBalanceClient.parseCNYBalance(from: Data(deepSeekBalanceJSON.utf8))
-        let expectedBalance = Decimal(string: "32.15", locale: Locale(identifier: "en_US_POSIX"))
-        try check(deepSeekBalance == expectedBalance, "expected DeepSeek CNY balance 32.15, got \(deepSeekBalance)")
-
+        try runSelfTest()
         print("Self-test passed.")
         exit(0)
     } catch {
@@ -286,13 +240,107 @@ private func runSelfTestAndExit() -> Never {
     }
 }
 
+private func runSelfTest() throws {
+    let root = FileManager.default.temporaryDirectory
+        .appendingPathComponent(UUID().uuidString)
+        .appendingPathComponent("sessions")
+    try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: root.deletingLastPathComponent()) }
+
+    let file = root.appendingPathComponent("session.jsonl")
+    let codexInput = #"{"timestamp":"2026-06-16T00:01:00.000Z","payload":{"rate_limits":{"primary":{"used_percent":78,"window_minutes":300,"resets_at":1781616753}}}}"#
+    try codexInput.write(to: file, atomically: true, encoding: .utf8)
+
+    // One second after primary.resets_at, so the self-test covers inferred reset behavior.
+    let now = Date(timeIntervalSince1970: 1_781_616_754)
+    let snapshot = try RateLimitReader(sessionsDirectory: root).latestSnapshot(now: now)
+    try check(snapshot.primary.remainingPercent == 99, "expected inferred 99%, got \(snapshot.primary.remainingPercent)%")
+    try check(snapshot.primary.resetInferred, "expected primary reset to be inferred")
+
+    let claudeURL = root.appendingPathComponent("claude-quota.json")
+    try ClaudeQuota.capture(Data("{}".utf8), to: claudeURL, now: now)
+    try check(!FileManager.default.fileExists(atPath: claudeURL.path), "expected no empty Claude snapshot")
+    let claudeInput = #"{"cwd":"private-path","rate_limits":{"five_hour":{"used_percentage":42.25,"resets_at":1781616755},"seven_day":{"used_percentage":18,"resets_at":1781616754}}}"#
+    try ClaudeQuota.capture(Data(claudeInput.utf8), to: claudeURL, now: now)
+    try ClaudeQuota.capture(Data("{}".utf8), to: claudeURL, now: now)
+    let claude = ClaudeQuota.read(from: claudeURL)
+    try check(claude?.fiveHour?.display(now: now).remainingPercent == 58, "expected 58% Claude 5-hour")
+    try check(claude?.sevenDay == nil, "expected expired Claude week to be ignored")
+    let reset = claude?.fiveHour?.display(now: now.addingTimeInterval(1))
+    try check(reset?.remainingPercent == 100 && reset?.resetInferred == true,
+              "expected expired Claude window to display an inferred reset")
+    let expiredClaudeInput = #"{"rate_limits":{"five_hour":{"used_percentage":99,"resets_at":1781616754}}}"#
+    try ClaudeQuota.capture(Data(expiredClaudeInput.utf8), to: claudeURL, now: now)
+    try check(ClaudeQuota.read(from: claudeURL)?.fiveHour?.display(now: now).remainingPercent == 58,
+              "expected expired Claude input to preserve the current window")
+    let storedClaude = try String(contentsOf: claudeURL, encoding: .utf8)
+    try check(!storedClaude.contains("private-path"), "expected quota-only Claude snapshot")
+    let weeklyOnly = #"{"rate_limits":{"seven_day":{"used_percentage":18,"resets_at":1781793973}}}"#
+    try ClaudeQuota.capture(Data(weeklyOnly.utf8), to: claudeURL, now: now)
+    let claudeWeekly = ClaudeQuota.read(from: claudeURL)
+    try check(claudeWeekly?.fiveHour?.display(now: now).remainingPercent == 58,
+              "expected weekly-only input to preserve the current 5-hour window")
+    try check(claudeWeekly?.sevenDay?.display(now: now).remainingPercent == 82, "expected 82% Claude weekly")
+    let malformedWindow = #"{"rate_limits":{"five_hour":{"used_percentage":22},"seven_day":{"used_percentage":22,"resets_at":1781793973}}}"#
+    try ClaudeQuota.capture(Data(malformedWindow.utf8), to: claudeURL, now: now)
+    let partialClaude = ClaudeQuota.read(from: claudeURL)
+    try check(partialClaude?.fiveHour?.display(now: now).remainingPercent == 58,
+              "expected malformed Claude 5-hour input to preserve the current window")
+    try check(partialClaude?.sevenDay?.display(now: now).remainingPercent == 78,
+              "expected valid Claude weekly despite malformed 5-hour window")
+
+    let deepSeekBalanceJSON = #"""
+    {
+      "is_available": true,
+      "balance_infos": [
+        {
+          "currency": "USD",
+          "total_balance": "4.20",
+          "granted_balance": "0.00",
+          "topped_up_balance": "4.20"
+        },
+        {
+          "currency": "CNY",
+          "total_balance": "32.15",
+          "granted_balance": "0.00",
+          "topped_up_balance": "32.15"
+        }
+      ]
+    }
+    """#
+    let deepSeekBalance = try DeepSeekBalanceClient.parseCNYBalance(from: Data(deepSeekBalanceJSON.utf8))
+    let expectedBalance = Decimal(string: "32.15", locale: Locale(identifier: "en_US_POSIX"))
+    try check(deepSeekBalance == expectedBalance, "expected DeepSeek CNY balance 32.15, got \(deepSeekBalance)")
+}
+
 private struct SelfTestFailure: LocalizedError {
     let message: String
     var errorDescription: String? { message }
 }
 
-private func quotaPercent(_ remaining: Int?) -> String {
-    remaining.map { "\($0)%" } ?? "--"
+private func menuQuota(_ window: RateLimitWindow?, now: Date) -> String {
+    QuotaFormatting.menuValue(
+        remainingPercent: window?.remainingPercent, resetDate: window?.resetsAt,
+        resetInferred: window?.resetInferred ?? false, now: now
+    )
+}
+
+private func menuQuota(_ window: ClaudeQuota.Window?, now: Date) -> String {
+    let display = window?.display(now: now)
+    return QuotaFormatting.menuValue(
+        remainingPercent: display?.remainingPercent, resetDate: window?.resetDate,
+        resetInferred: display?.resetInferred ?? false, now: now
+    )
+}
+
+private func claudeUpdateAge(since date: Date, now: Date) -> String {
+    let minutes = Int(max(0, now.timeIntervalSince(date) / 60))
+    switch minutes {
+    case 0: return "just now"
+    case ..<60: return "\(minutes)m ago"
+    case ..<1_440: return "\(minutes / 60)h \(minutes % 60)m ago"
+    default: return "\(minutes / 1_440)d ago"
+    }
 }
 
 private func check(_ condition: Bool, _ message: String) throws {
@@ -313,14 +361,4 @@ private func actionItem(_ title: String, _ selector: Selector) -> NSMenuItem {
     let item = NSMenuItem(title: title, action: selector, keyEquivalent: "")
     item.target = NSApplication.shared.delegate
     return item
-}
-
-@MainActor
-private func deepSeekItem(_ title: String, value: DeepSeekMenuValue) -> NSMenuItem {
-    switch value.action {
-    case .setAPIKey:
-        return actionItem(title, #selector(ModelQuotaBarApp.setDeepSeekAPIKey))
-    case nil:
-        return disabledItem(title)
-    }
 }

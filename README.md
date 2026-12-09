@@ -2,16 +2,26 @@
 
 A local macOS menu bar monitor for AI model quotas and account balances.
 
-ModelQuotaBar currently shows:
+With Codex alone, the menu bar shows:
 
 ```text
 Codex 99%
 ```
 
-The menu contains secondary account details:
+With Claude enabled, both 5-hour quotas appear in the menu bar:
 
 ```text
-Codex weekly 99%
+CX 72 · CC 58
+```
+
+The menu includes weekly quotas, reset countdowns, and the latest Claude snapshot time:
+
+```text
+Codex 5-hour remaining 72% · resets in 41m
+Claude 5-hour remaining 58% · resets in 2h 28m
+Codex weekly 82% · resets in 5d 2h
+Claude weekly 85% · resets in 3d 18h
+Claude updated 3m ago
 DS balance ¥32.15
 Refresh
 Quit
@@ -85,9 +95,12 @@ same stdin JSON to the command above as well. The capture command is silent.
 
 After Claude Code receives an API response, the menu bar can show
 `CX 72 · CC 58` (both 5-hour remaining percentages). The menu uses full names
-and includes weekly percentages. A missing or expired window shows `--`.
-The app reads the latest local snapshot every 10 seconds, and Claude Code
-supplies updates during status-line runs. See the
+and includes weekly percentages and reset countdowns for active windows.
+A missing window shows `--`. Once a known
+window reaches its reset time, the app infers 100% remaining and labels it
+`100% (reset)` in the menu until Claude Code supplies fresh data for that window.
+The app reads the local snapshot every 10 seconds and merges updates from
+multiple Claude Code sessions separately for each quota window. See the
 [Claude Code status-line documentation](https://code.claude.com/docs/en/statusline#rate-limit-usage).
 
 To disable the integration, remove the capture command from your status line and
@@ -112,6 +125,12 @@ GET https://api.deepseek.com/user/balance
 The app only displays CNY balance. It does not track DeepSeek usage or scrape the DeepSeek usage webpage.
 
 ## Debug
+
+Run the regression tests from the project directory:
+
+```bash
+swift test
+```
 
 Print the latest local Codex quota snapshot:
 
