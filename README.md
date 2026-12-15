@@ -34,7 +34,8 @@ This is an unofficial tool. It is not affiliated with OpenAI, Codex, DeepSeek, A
 - Reads Codex quota data from local Codex session logs under `~/.codex/sessions`.
 - Shows Codex 5-hour quota in the macOS menu bar.
 - Shows Codex weekly quota in the menu.
-- Optionally shows Claude subscription quota alongside Codex.
+- Optionally shows Claude subscription quota alongside Codex, from Claude Code
+  status-line data and the Claude desktop app's local usage samples.
 - Optionally reads DeepSeek account balance through the official `/user/balance` API.
 - Stores the DeepSeek API key in macOS Keychain.
 - Does not upload local Codex logs or prompt content.
@@ -106,6 +107,28 @@ multiple Claude Code sessions separately for each quota window. See the
 To disable the integration, remove the capture command from your status line and
 delete `~/Library/Application Support/ModelQuotaBar/claude-quota.json`.
 
+### Claude desktop app
+
+Claude Code sessions inside the Claude desktop app do not run the status line,
+and neither does regular chat. To cover that usage, ModelQuotaBar also reads
+(read-only) the desktop app's local usage samples at:
+
+```text
+~/Library/Application Support/Claude/plan-usage-history.json
+```
+
+A desktop sample is used only when it is newer than the status-line snapshot,
+and the menu then shows `Claude updated 3m ago (desktop)`. Samples contain
+percentages but no reset times: within a window already known from the status
+line, the known reset countdown is kept; otherwise the menu shows the
+percentage without a countdown, and `100% (reset)` once a full window length
+(5 hours or 7 days) has passed since the sample.
+
+The desktop app records samples only while it polls plan usage, which it does
+only if its usage panel was opened within the last 24 hours. Open that panel
+in the desktop app to keep the samples fresh. This file is an internal format
+of the desktop app (version 2 is supported) and may change without notice.
+
 ## DeepSeek Setup
 
 If the menu shows:
@@ -149,6 +172,8 @@ dist/ModelQuotaBar.app/Contents/MacOS/ModelQuotaBar --self-test
 - Codex quota data comes from local session logs, not a public Codex quota API.
 - If Codex updates quota server-side before writing a new local `rate_limits` event, ModelQuotaBar may temporarily lag behind the official Codex app.
 - If Codex changes its local log format, the parser may need an update.
+- Claude desktop app usage is picked up only when the desktop app has recorded a
+  recent usage sample (see [Claude desktop app](#claude-desktop-app)).
 - DeepSeek balance requires a valid API key and network access to DeepSeek's official API.
 - No prebuilt notarized app is currently provided.
 

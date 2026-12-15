@@ -21,6 +21,7 @@ final class ModelQuotaBarApp: NSObject, NSApplicationDelegate {
     private var timer: Timer?
     private var latestSnapshot: RateLimitSnapshot?
     private var claudeQuota: ClaudeQuota?
+    private var claudeDesktopUsage: ClaudeDesktopUsage?
     private var latestError: Error?
     private var deepSeekState = DeepSeekDisplayState.loading
     private var lastDeepSeekRefresh: Date?
@@ -79,9 +80,9 @@ final class ModelQuotaBarApp: NSObject, NSApplicationDelegate {
         refreshTask?.cancel()
         refreshTask = Task {
             async let localQuotas = Task.detached(priority: .utility) { [rateLimitReader] in
-                (Result { try rateLimitReader.latestSnapshot() }, ClaudeQuota.read())
+                (Result { try rateLimitReader.latestSnapshot() }, ClaudeQuota.read(), ClaudeDesktopUsage.read())
             }.value
-            let (result, nextClaudeQuota) = await localQuotas
+            let (result, nextClaudeQuota, nextDesktopUsage) = await localQuotas
 
             guard !Task.isCancelled else {
                 return
@@ -97,6 +98,7 @@ final class ModelQuotaBarApp: NSObject, NSApplicationDelegate {
             }
 
             claudeQuota = nextClaudeQuota
+            claudeDesktopUsage = nextDesktopUsage
             statusItem.button?.title = statusTitle()
             updateMenu()
         }
@@ -127,11 +129,15 @@ final class ModelQuotaBarApp: NSObject, NSApplicationDelegate {
 
     private func statusTitle() -> String {
         let codex = latestSnapshot.map { String($0.primary.remainingPercent) }
-        guard let claudeQuota else {
+        guard let claude = claudeSummary(now: Date()) else {
             return codex.map { "Codex \($0)%" } ?? "Codex --"
         }
-        let claude = claudeQuota.fiveHour.map { String($0.display().remainingPercent) } ?? "--"
-        return "CX \(codex ?? "--") · CC \(claude)"
+        let claudeFiveHour = claude.fiveHour.map { String($0.remainingPercent) } ?? "--"
+        return "CX \(codex ?? "--") · CC \(claudeFiveHour)"
+    }
+
+    private func claudeSummary(now: Date) -> ClaudeUsageSummary? {
+        ClaudeUsageSummary(statusLine: claudeQuota, desktop: claudeDesktopUsage, now: now)
     }
 
     private func installMenu() {
@@ -151,18 +157,20 @@ final class ModelQuotaBarApp: NSObject, NSApplicationDelegate {
 
     private func updateMenu() {
         let now = Date()
-        let hasClaudeQuota = claudeQuota != nil
+        let claudeSummary = claudeSummary(now: now)
+        let hasClaudeQuota = claudeSummary != nil
         claudeFiveHourItem.isHidden = !hasClaudeQuota
         claudeWeeklyItem.isHidden = !hasClaudeQuota
         claudeUpdatedItem.isHidden = !hasClaudeQuota
 
-        if let claudeQuota {
-            let claude = menuQuota(claudeQuota.fiveHour, now: now)
-            let weekly = menuQuota(claudeQuota.sevenDay, now: now)
-            let age = claudeUpdateAge(since: claudeQuota.capturedDate, now: now)
+        if let claudeSummary {
+            let claude = menuQuota(claudeSummary.fiveHour, now: now)
+            let weekly = menuQuota(claudeSummary.sevenDay, now: now)
+            let age = claudeUpdateAge(since: claudeSummary.updatedAt, now: now)
+            let source = claudeSummary.updatedSource == .desktop ? " (desktop)" : ""
             claudeFiveHourItem.title = "Claude 5-hour remaining \(claude)"
             claudeWeeklyItem.title = "Claude weekly \(weekly)"
-            claudeUpdatedItem.title = "Claude updated \(age)"
+            claudeUpdatedItem.title = "Claude updated \(age)\(source)"
         }
         codexFiveHourItem.title = "Codex 5-hour remaining \(menuQuota(latestSnapshot?.primary, now: now))"
         codexWeeklyItem.title = "Codex weekly \(menuQuota(latestSnapshot?.secondary, now: now))"
@@ -289,6 +297,16 @@ private func runSelfTest() throws {
     try check(partialClaude?.sevenDay?.display(now: now).remainingPercent == 78,
               "expected valid Claude weekly despite malformed 5-hour window")
 
+    let desktopHistory = #"{"version":2,"samples":[{"t":1781600000000,"org":"o","u":{"fh":10,"sd":20}},{"t":1781616700000,"org":"o","u":{"fh":70,"sd":30}}]}"#
+    let desktopURL = root.appendingPathComponent("plan-usage-history.json")
+    try desktopHistory.write(to: desktopURL, atomically: true, encoding: .utf8)
+    let desktop = ClaudeDesktopUsage.read(from: desktopURL)
+    try check(desktop?.fiveHourUsed == 70 && desktop?.sevenDayUsed == 30, "expected latest Claude desktop sample")
+    let desktopOnly = ClaudeUsageSummary(statusLine: nil, desktop: desktop, now: now)
+    try check(desktopOnly?.fiveHour?.remainingPercent == 30 && desktopOnly?.fiveHour?.resetDate == nil,
+              "expected desktop-only Claude 5-hour without reset time")
+    try check(desktopOnly?.updatedSource == .desktop, "expected desktop as Claude update source")
+
     let deepSeekBalanceJSON = #"""
     {
       "is_available": true,
@@ -325,11 +343,10 @@ private func menuQuota(_ window: RateLimitWindow?, now: Date) -> String {
     )
 }
 
-private func menuQuota(_ window: ClaudeQuota.Window?, now: Date) -> String {
-    let display = window?.display(now: now)
-    return QuotaFormatting.menuValue(
-        remainingPercent: display?.remainingPercent, resetDate: window?.resetDate,
-        resetInferred: display?.resetInferred ?? false, now: now
+private func menuQuota(_ window: ClaudeUsageSummary.WindowDisplay?, now: Date) -> String {
+    QuotaFormatting.menuValue(
+        remainingPercent: window?.remainingPercent, resetDate: window?.resetDate,
+        resetInferred: window?.resetInferred ?? false, now: now
     )
 }
 
