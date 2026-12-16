@@ -101,7 +101,9 @@ A missing window shows `--`. Once a known
 window reaches its reset time, the app infers 100% remaining and labels it
 `100% (reset)` in the menu until Claude Code supplies fresh data for that window.
 The app reads the local snapshot every 10 seconds and merges updates from
-multiple Claude Code sessions separately for each quota window. See the
+multiple Claude Code sessions separately for each quota window. Idle sessions
+that repeat unchanged data do not rewrite the snapshot, so `Claude updated`
+in the menu shows when the quota data last changed. See the
 [Claude Code status-line documentation](https://code.claude.com/docs/en/statusline#rate-limit-usage).
 
 To disable the integration, remove the capture command from your status line and
@@ -124,10 +126,14 @@ line, the known reset countdown is kept; otherwise the menu shows the
 percentage without a countdown, and `100% (reset)` once a full window length
 (5 hours or 7 days) has passed since the sample.
 
-The desktop app records samples only while it polls plan usage, which it does
-only if its usage panel was opened within the last 24 hours. Open that panel
-in the desktop app to keep the samples fresh. This file is an internal format
-of the desktop app (version 2 is supported) and may change without notice.
+In practice the desktop app records a sample shortly after it launches and
+rarely afterwards: its background poll pauses after about 15 minutes unless
+its usage tray was opened within the last 24 hours. Opening the usage page in
+the app window was not observed to record a new sample, while quitting and
+relaunching the desktop app (Quit, not just closing the window) did. When you
+also use Claude Code in a terminal, its status-line data stays the more
+current source. This file is an internal format of the desktop app (version 2
+is supported) and may change without notice.
 
 ## DeepSeek Setup
 
