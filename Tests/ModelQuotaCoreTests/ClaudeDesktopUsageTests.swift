@@ -146,6 +146,25 @@ final class ClaudeDesktopUsageTests: XCTestCase {
         XCTAssertEqual(summary.updatedSource, .desktop)
     }
 
+    func testStaleStatusLineRepeatDoesNotHideNewerDesktopSample() throws {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".json")
+        defer { try? FileManager.default.removeItem(at: url) }
+        let input = """
+            {"rate_limits":{"five_hour":{"used_percentage":34,"resets_at":\(base + 2 * hour)},\
+            "seven_day":{"used_percentage":16,"resets_at":\(base + 100 * hour)}}}
+            """
+        try ClaudeQuota.capture(Data(input.utf8), to: url, now: now(0))
+        // Desktop records new usage after the 5-hour reset; an idle CLI session then re-emits stale data.
+        let sample = desktop(8, 19, at: 3 * hour)
+        try ClaudeQuota.capture(Data(input.utf8), to: url, now: now(4 * hour))
+
+        let summary = try XCTUnwrap(ClaudeUsageSummary(statusLine: ClaudeQuota.read(from: url), desktop: sample,
+                                                       now: now(4 * hour)))
+        XCTAssertEqual(summary.fiveHour, .init(remainingPercent: 92, resetDate: nil, resetInferred: false))
+        XCTAssertEqual(summary.sevenDay?.remainingPercent, 81)
+        XCTAssertEqual(summary.updatedSource, .desktop)
+    }
+
     func testDesktopSampleBeforeStoredWindowStartIsIgnored() {
         // Stored window starts at 3h (resets at 8h); a sample at 2h belongs to the previous window.
         let stored = snapshot(fiveHour: (40, 8 * hour), sevenDay: nil, capturedAt: 0)

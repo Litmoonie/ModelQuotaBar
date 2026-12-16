@@ -103,6 +103,11 @@ public struct ClaudeQuota: Codable, Sendable {
             guard let incoming = incoming?.normalized, incoming.resetsAt > timestamp else { return nil }
             guard let existing = existing?.normalized, existing.resetsAt > timestamp else { return incoming }
             if abs(incoming.resetsAt - existing.resetsAt) <= 60 {
+                // A repeat of the stored window (idle sessions re-emit it) changes nothing:
+                // returning nil keeps capturedAt as the time of the last real change.
+                if incoming.resetsAt == existing.resetsAt, incoming.usedPercentage <= existing.usedPercentage {
+                    return nil
+                }
                 return Window(usedPercentage: max(existing.usedPercentage, incoming.usedPercentage),
                               resetsAt: incoming.resetsAt)
             }

@@ -68,6 +68,34 @@ final class ClaudeQuotaTests: XCTestCase {
         }
     }
 
+    func testRepeatedStaleInputDoesNotRewriteOrRefreshCapturedAt() throws {
+        try withSnapshotURL { url in
+            let both = #"{"rate_limits":{"five_hour":{"used_percentage":30,"resets_at":1500},"seven_day":{"used_percentage":16,"resets_at":9000}}}"#
+            try capture(both, to: url)
+            let initial = try Data(contentsOf: url)
+
+            // Same windows re-emitted, equal or lower usage: nothing changes.
+            try capture(both, to: url, at: now.addingTimeInterval(60))
+            try capture(fiveHour(used: 20, resetsAt: 1_500), to: url, at: now.addingTimeInterval(120))
+            XCTAssertEqual(try Data(contentsOf: url), initial)
+
+            // Idle session after the 5-hour reset: expired 5-hour window plus the unchanged week.
+            let afterReset = now.addingTimeInterval(600)
+            try capture(both, to: url, at: afterReset)
+            XCTAssertEqual(try Data(contentsOf: url), initial)
+            XCTAssertEqual(ClaudeQuota.read(from: url)?.capturedDate, now)
+
+            // A real change in one window refreshes capturedAt and keeps the other window.
+            let later = now.addingTimeInterval(700)
+            try capture(#"{"rate_limits":{"five_hour":{"used_percentage":5,"resets_at":19000},"seven_day":{"used_percentage":16,"resets_at":9000}}}"#,
+                        to: url, at: later)
+            let snapshot = try XCTUnwrap(ClaudeQuota.read(from: url))
+            XCTAssertEqual(snapshot.capturedDate, later)
+            XCTAssertEqual(snapshot.fiveHour?.resetsAt, 19_000)
+            XCTAssertEqual(snapshot.sevenDay?.usedPercentage, 16)
+        }
+    }
+
     func testLegacyEmptySnapshotReadsAsDisabled() throws {
         try withSnapshotURL { url in
             try Data(#"{"capturedAt":1000}"#.utf8).write(to: url)
