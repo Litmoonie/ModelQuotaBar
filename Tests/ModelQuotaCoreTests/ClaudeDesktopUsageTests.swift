@@ -97,12 +97,29 @@ final class ClaudeDesktopUsageTests: XCTestCase {
         XCTAssertEqual(summary.updatedAt, now(600))
     }
 
-    func testSameWindowKeepsHigherUsage() throws {
-        let stored = snapshot(fiveHour: (40, 2 * hour), sevenDay: nil, capturedAt: 0)
-        let summary = try XCTUnwrap(ClaudeUsageSummary(statusLine: stored, desktop: desktop(20, nil, at: 600),
+    func testNewerDesktopSampleReplacesHigherUsageInSameWindow() throws {
+        // After a plan upgrade the same usage is a smaller share of the new limit.
+        let stored = snapshot(fiveHour: (40, 2 * hour), sevenDay: (30, 48 * hour), capturedAt: 0)
+        let summary = try XCTUnwrap(ClaudeUsageSummary(statusLine: stored, desktop: desktop(20, 8, at: 600),
                                                        now: now(900)))
-        XCTAssertEqual(summary.fiveHour?.remainingPercent, 60)
-        XCTAssertNil(summary.sevenDay)
+        XCTAssertEqual(summary.fiveHour, .init(remainingPercent: 80, resetDate: now(2 * hour), resetInferred: false))
+        XCTAssertEqual(summary.sevenDay, .init(remainingPercent: 92, resetDate: now(48 * hour), resetInferred: false))
+        XCTAssertEqual(summary.updatedSource, .desktop)
+    }
+
+    func testRefreshHintNeedsDesktopSourceAndOldData() throws {
+        let stored = snapshot(fiveHour: (40, 2 * hour), sevenDay: nil, capturedAt: 0)
+        let statusLineOnly = try XCTUnwrap(ClaudeUsageSummary(statusLine: stored, desktop: nil, now: now(hour)))
+        XCTAssertFalse(statusLineOnly.desktopAvailable)
+        XCTAssertFalse(statusLineOnly.suggestsDesktopRefresh(now: now(hour)))
+
+        // An older desktop sample is ignored for display but shows the desktop app is in use.
+        let withDesktop = try XCTUnwrap(ClaudeUsageSummary(statusLine: stored, desktop: desktop(90, 9, at: -60),
+                                                           now: now(hour)))
+        XCTAssertTrue(withDesktop.desktopAvailable)
+        XCTAssertEqual(withDesktop.updatedSource, .statusLine)
+        XCTAssertFalse(withDesktop.suggestsDesktopRefresh(now: now(30 * 60)))
+        XCTAssertTrue(withDesktop.suggestsDesktopRefresh(now: now(30 * 60 + 1)))
     }
 
     func testSameWindowStillInfersResetAfterResetTime() throws {

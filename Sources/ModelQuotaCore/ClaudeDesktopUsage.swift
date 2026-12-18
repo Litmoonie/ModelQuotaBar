@@ -2,8 +2,9 @@ import Foundation
 
 /// Latest plan-usage sample written by the Claude desktop app.
 ///
-/// The desktop app polls plan usage only while its usage panel has been opened
-/// recently and stores samples in `plan-usage-history.json` (format version 2):
+/// The desktop app fetches plan usage at launch, when its menu bar icon is
+/// right-clicked, and every 15 minutes for 24 hours after such a right-click.
+/// It stores samples in `plan-usage-history.json` (format version 2):
 /// `{"version":2,"samples":[{"t":<ms>,"org":"...","u":{"fh":<used %>,"sd":<used %>}}]}`.
 /// Samples carry no reset times. This file is read only; nothing is copied or stored.
 public struct ClaudeDesktopUsage: Equatable, Sendable {
@@ -102,12 +103,23 @@ public struct ClaudeUsageSummary: Equatable, Sendable {
     public let sevenDay: WindowDisplay?
     public let updatedAt: Date
     public let updatedSource: Source
+    /// The Claude desktop app has recorded usage samples, so it can refresh the data.
+    public let desktopAvailable: Bool
 
     static let fiveHourLength: TimeInterval = 5 * 3_600
     static let sevenDayLength: TimeInterval = 7 * 86_400
+    /// The desktop app polls every 15 minutes while active; older data means its polling is paused.
+    static let desktopRefreshHintAge: TimeInterval = 30 * 60
+
+    /// True when the shown data is old and a right-click on the Claude desktop app's
+    /// menu bar icon would fetch new usage and resume its polling for 24 hours.
+    public func suggestsDesktopRefresh(now: Date = Date()) -> Bool {
+        desktopAvailable && now.timeIntervalSince(updatedAt) > Self.desktopRefreshHintAge
+    }
 
     public init?(statusLine: ClaudeQuota?, desktop: ClaudeDesktopUsage?, now: Date = Date()) {
         guard statusLine != nil || desktop != nil else { return nil }
+        desktopAvailable = desktop != nil
         let capturedAt = statusLine?.capturedAt
         // A desktop sample is used only when it is newer than the status-line snapshot.
         let newerDesktop = desktop.flatMap { sample -> ClaudeDesktopUsage? in
@@ -156,9 +168,9 @@ public struct ClaudeUsageSummary: Equatable, Sendable {
                 return (storedDisplay, false)
             }
             if sampledAt < stored.resetsAt {
-                // Same window: keep its reset time; usage only grows within a window.
-                let merged = ClaudeQuota.Window(usedPercentage: max(stored.usedPercentage, used),
-                                                resetsAt: stored.resetsAt)
+                // Same window: keep its reset time and take the newer sample's usage as is.
+                // It can be lower than the stored value: a plan upgrade lowers the percentage.
+                let merged = ClaudeQuota.Window(usedPercentage: used, resetsAt: stored.resetsAt)
                 return (display(merged), true)
             }
         }

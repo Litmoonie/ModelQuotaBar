@@ -101,9 +101,19 @@ A missing window shows `--`. Once a known
 window reaches its reset time, the app infers 100% remaining and labels it
 `100% (reset)` in the menu until Claude Code supplies fresh data for that window.
 The app reads the local snapshot every 10 seconds and merges updates from
-multiple Claude Code sessions separately for each quota window. Idle sessions
-that repeat unchanged data do not rewrite the snapshot, so `Claude updated`
-in the menu shows when the quota data last changed. See the
+multiple Claude Code sessions separately for each quota window. An update
+replaces the stored values only when its session has received a new API
+response since its previous update (its `cost.total_api_duration_ms` or
+`cost.total_cost_usd` changed). Such an update is taken as is, even when it is
+lower than the stored value: after a plan upgrade the same usage is a smaller
+share of the new limit. A session is recorded the first time Claude Code runs
+the status line for it, normally at session start before any response, so its
+first response already counts; a session first seen with older rate limits may
+be an idle one, so that update is only recorded. Updates without new
+API activity, such as idle sessions re-running the status line with older
+values, only fill a window that is missing or has already reset, and never
+rewrite current values, so `Claude updated` in the menu shows when Claude Code
+last confirmed the data. See the
 [Claude Code status-line documentation](https://code.claude.com/docs/en/statusline#rate-limit-usage).
 
 To disable the integration, remove the capture command from your status line and
@@ -120,20 +130,29 @@ and neither does regular chat. To cover that usage, ModelQuotaBar also reads
 ```
 
 A desktop sample is used only when it is newer than the status-line snapshot,
-and the menu then shows `Claude updated 3m ago (desktop)`. Samples contain
+and the menu then shows `Claude updated 3m ago (desktop)`. The newer value is
+shown as is, also when it is lower than the snapshot. Samples contain
 percentages but no reset times: within a window already known from the status
 line, the known reset countdown is kept; otherwise the menu shows the
 percentage without a countdown, and `100% (reset)` once a full window length
 (5 hours or 7 days) has passed since the sample.
 
-In practice the desktop app records a sample shortly after it launches and
-rarely afterwards: its background poll pauses after about 15 minutes unless
-its usage tray was opened within the last 24 hours. Opening the usage page in
-the app window was not observed to record a new sample, while quitting and
-relaunching the desktop app (Quit, not just closing the window) did. When you
-also use Claude Code in a terminal, its status-line data stays the more
-current source. This file is an internal format of the desktop app (version 2
-is supported) and may change without notice.
+The desktop app records a sample when it launches and whenever it fetches
+usage afterwards. It fetches in the background only for 24 hours after its
+menu bar icon was **right-clicked**: each right-click (or `Refresh` in the menu
+that opens) fetches at once and keeps the background poll running every 15
+minutes (every 5 minutes for half an hour after the click), except while the
+screen is locked or the Mac has been idle for 10 minutes. Without a recent
+right-click the poll stays paused and samples are written only at launch, so
+they are often hours old. A left-click, the app window, or its usage settings
+page does not fetch. To keep desktop usage current, right-click the Claude
+icon in the menu bar at least once a day. When the shown Claude data is more
+than 30 minutes old and the desktop app has recorded samples, the menu shows
+`Right-click the Claude menu bar icon to refresh` as a reminder.
+
+When you also use Claude Code in a terminal, its status-line data is updated
+after every response. This file is an internal format of the desktop app
+(version 2 is supported) and may change without notice.
 
 ## DeepSeek Setup
 
@@ -180,6 +199,9 @@ dist/ModelQuotaBar.app/Contents/MacOS/ModelQuotaBar --self-test
 - If Codex changes its local log format, the parser may need an update.
 - Claude desktop app usage is picked up only when the desktop app has recorded a
   recent usage sample (see [Claude desktop app](#claude-desktop-app)).
+- Only the 5-hour and the all-models weekly limits are shown. Per-model weekly
+  limits that Claude may show for some plans are not available from either
+  local source.
 - DeepSeek balance requires a valid API key and network access to DeepSeek's official API.
 - No prebuilt notarized app is currently provided.
 

@@ -11,6 +11,7 @@ final class ModelQuotaBarApp: NSObject, NSApplicationDelegate {
     private let codexWeeklyItem = disabledItem("")
     private let claudeWeeklyItem = disabledItem("")
     private let claudeUpdatedItem = disabledItem("")
+    private let claudeRefreshHintItem = disabledItem("Right-click the Claude menu bar icon to refresh")
     private let deepSeekBalanceItem = disabledItem("")
     private let logErrorItem = disabledItem("")
     private let logErrorSeparator = NSMenuItem.separator()
@@ -144,7 +145,7 @@ final class ModelQuotaBarApp: NSObject, NSApplicationDelegate {
         let menu = NSMenu()
         menu.autoenablesItems = false
         for item in [codexFiveHourItem, claudeFiveHourItem, codexWeeklyItem,
-                     claudeWeeklyItem, claudeUpdatedItem, deepSeekBalanceItem,
+                     claudeWeeklyItem, claudeUpdatedItem, claudeRefreshHintItem, deepSeekBalanceItem,
                      .separator(), logErrorItem, logErrorSeparator] {
             menu.addItem(item)
         }
@@ -162,6 +163,7 @@ final class ModelQuotaBarApp: NSObject, NSApplicationDelegate {
         claudeFiveHourItem.isHidden = !hasClaudeQuota
         claudeWeeklyItem.isHidden = !hasClaudeQuota
         claudeUpdatedItem.isHidden = !hasClaudeQuota
+        claudeRefreshHintItem.isHidden = !(claudeSummary?.suggestsDesktopRefresh(now: now) ?? false)
 
         if let claudeSummary {
             let claude = menuQuota(claudeSummary.fiveHour, now: now)

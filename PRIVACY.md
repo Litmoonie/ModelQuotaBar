@@ -20,11 +20,16 @@ The app does not upload Codex logs, prompt text, completion text, or session fil
 ## Local Claude Data
 
 Optional Claude integration receives JSON from a user-configured Claude Code
-status-line command. It stores only the 5-hour and weekly usage percentages,
-their reset times, and the time of capture in a local snapshot at
+status-line command. It stores the 5-hour and weekly usage percentages, their
+reset times, and the time of capture in a local snapshot at
 `~/Library/Application Support/ModelQuotaBar/claude-quota.json`.
-The app does not persist the full status-line input, read Claude credentials,
-or make network requests to Claude.
+To tell new data from values that idle sessions repeat, the snapshot also keeps,
+for each Claude Code session seen in the last 8 days (at most 200), a one-way
+hash of its session ID, a one-way hash of the session's cumulative API wait time
+and cost estimate as reported in the status-line input, and when it was last
+seen. The app does not persist the full status-line input, session IDs, cost
+figures, file paths or prompts, does not read Claude credentials, and makes no
+network requests to Claude.
 
 The app also reads the Claude desktop app's local usage history at
 `~/Library/Application Support/Claude/plan-usage-history.json`. It uses only the
@@ -55,8 +60,8 @@ request is the optional DeepSeek balance query described above.
 
 - Codex quota values are read from existing local logs and kept only in app memory.
 - Claude quota snapshots are stored in `~/Library/Application Support/ModelQuotaBar/claude-quota.json`.
-- Claude desktop usage samples are read from the desktop app's own file and kept only in app memory.
   An empty `claude-quota.lock` file in the same directory coordinates concurrent updates.
+- Claude desktop usage samples are read from the desktop app's own file and kept only in app memory.
 - DeepSeek API key is stored in macOS Keychain.
 - The app does not create a local database.
 - The app does not send analytics.
