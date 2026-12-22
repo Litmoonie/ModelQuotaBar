@@ -32,8 +32,15 @@ final class QuotaFormattingTests: XCTestCase {
         XCTAssertEqual(menuValue(82, resetDate: now), "82%")
     }
 
-    private func menuValue(_ percent: Int?, resetDate: Date?, inferred: Bool = false) -> String {
+    func testEstimatedValueIsMarked() {
+        XCTAssertEqual(menuValue(86, resetDate: now.addingTimeInterval(41 * 60), estimated: true), "~86% · resets in 41m")
+        XCTAssertEqual(menuValue(86, resetDate: nil, estimated: true), "~86%")
+        XCTAssertEqual(menuValue(nil, resetDate: nil, estimated: true), "--")
+    }
+
+    private func menuValue(_ percent: Int?, resetDate: Date?, inferred: Bool = false,
+                           estimated: Bool = false) -> String {
         QuotaFormatting.menuValue(remainingPercent: percent, resetDate: resetDate,
-                                 resetInferred: inferred, now: now)
+                                 resetInferred: inferred, isEstimated: estimated, now: now)
     }
 }

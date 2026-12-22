@@ -7,7 +7,7 @@ CONTENTS_DIR="$APP_DIR/Contents"
 MACOS_DIR="$CONTENTS_DIR/MacOS"
 
 cd "$ROOT_DIR"
-VERSION="${MODELQUOTABAR_VERSION:-0.3.4}"
+VERSION="${MODELQUOTABAR_VERSION:-0.3.5}"
 BUILD="${MODELQUOTABAR_BUILD:-$(git rev-list --count HEAD 2>/dev/null || echo 1)}"
 
 swift build -c release

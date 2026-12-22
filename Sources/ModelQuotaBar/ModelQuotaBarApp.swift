@@ -16,17 +16,20 @@ final class ModelQuotaBarApp: NSObject, NSApplicationDelegate {
     private let logErrorItem = disabledItem("")
     private let logErrorSeparator = NSMenuItem.separator()
     private let rateLimitReader = RateLimitReader()
+    private let claudeLocalUsageReader = ClaudeLocalUsageReader()
     private let deepSeekCoordinator = DeepSeekStatusCoordinator()
     private let codexRefreshInterval: TimeInterval = 10
     private let deepSeekAutoRefreshInterval: TimeInterval = 300
     private var timer: Timer?
     private var latestSnapshot: RateLimitSnapshot?
     private var claudeQuota: ClaudeQuota?
-    private var claudeDesktopUsage: ClaudeDesktopUsage?
+    private var claudeDesktopSamples: [ClaudeDesktopUsage] = []
+    private var claudeLocalResponses: [ClaudeLocalResponse] = []
     private var latestError: Error?
     private var deepSeekState = DeepSeekDisplayState.loading
     private var lastDeepSeekRefresh: Date?
     private var refreshTask: Task<Void, Never>?
+    private var claudeLocalUsageTask: Task<Void, Never>?
     private var deepSeekRefreshTask: Task<Void, Never>?
 
     static func main() {
@@ -81,9 +84,9 @@ final class ModelQuotaBarApp: NSObject, NSApplicationDelegate {
         refreshTask?.cancel()
         refreshTask = Task {
             async let localQuotas = Task.detached(priority: .utility) { [rateLimitReader] in
-                (Result { try rateLimitReader.latestSnapshot() }, ClaudeQuota.read(), ClaudeDesktopUsage.read())
+                (Result { try rateLimitReader.latestSnapshot() }, ClaudeQuota.read(), ClaudeDesktopUsage.readSamples())
             }.value
-            let (result, nextClaudeQuota, nextDesktopUsage) = await localQuotas
+            let (result, nextClaudeQuota, nextDesktopSamples) = await localQuotas
 
             guard !Task.isCancelled else {
                 return
@@ -99,7 +102,22 @@ final class ModelQuotaBarApp: NSObject, NSApplicationDelegate {
             }
 
             claudeQuota = nextClaudeQuota
-            claudeDesktopUsage = nextDesktopUsage
+            claudeDesktopSamples = nextDesktopSamples
+            statusItem.button?.title = statusTitle()
+            updateMenu()
+            refreshClaudeLocalUsage()
+        }
+    }
+
+    /// Runs apart from the other sources: the first scan of the session files takes seconds.
+    private func refreshClaudeLocalUsage() {
+        // Without official Claude data there is nothing to estimate from, so no files are read.
+        guard claudeLocalUsageTask == nil, claudeQuota != nil || !claudeDesktopSamples.isEmpty else { return }
+        claudeLocalUsageTask = Task {
+            claudeLocalResponses = await Task.detached(priority: .utility) { [claudeLocalUsageReader] in
+                claudeLocalUsageReader.responses()
+            }.value
+            claudeLocalUsageTask = nil
             statusItem.button?.title = statusTitle()
             updateMenu()
         }
@@ -133,12 +151,13 @@ final class ModelQuotaBarApp: NSObject, NSApplicationDelegate {
         guard let claude = claudeSummary(now: Date()) else {
             return codex.map { "Codex \($0)%" } ?? "Codex --"
         }
-        let claudeFiveHour = claude.fiveHour.map { String($0.remainingPercent) } ?? "--"
+        let claudeFiveHour = claude.fiveHour.map { "\($0.isEstimated ? "~" : "")\($0.remainingPercent)" } ?? "--"
         return "CX \(codex ?? "--") · CC \(claudeFiveHour)"
     }
 
     private func claudeSummary(now: Date) -> ClaudeUsageSummary? {
-        ClaudeUsageSummary(statusLine: claudeQuota, desktop: claudeDesktopUsage, now: now)
+        ClaudeUsageSummary(statusLine: claudeQuota, desktop: claudeDesktopSamples, responses: claudeLocalResponses,
+                           now: now)
     }
 
     private func installMenu() {
@@ -170,9 +189,10 @@ final class ModelQuotaBarApp: NSObject, NSApplicationDelegate {
             let weekly = menuQuota(claudeSummary.sevenDay, now: now)
             let age = claudeUpdateAge(since: claudeSummary.updatedAt, now: now)
             let source = claudeSummary.updatedSource == .desktop ? " (desktop)" : ""
+            let estimated = [claudeSummary.fiveHour, claudeSummary.sevenDay].contains { $0?.isEstimated == true }
             claudeFiveHourItem.title = "Claude 5-hour remaining \(claude)"
             claudeWeeklyItem.title = "Claude weekly \(weekly)"
-            claudeUpdatedItem.title = "Claude updated \(age)\(source)"
+            claudeUpdatedItem.title = "Claude updated \(age)\(source)\(estimated ? " · ~ estimated since" : "")"
         }
         codexFiveHourItem.title = "Codex 5-hour remaining \(menuQuota(latestSnapshot?.primary, now: now))"
         codexWeeklyItem.title = "Codex weekly \(menuQuota(latestSnapshot?.secondary, now: now))"
@@ -302,8 +322,8 @@ private func runSelfTest() throws {
     let desktopHistory = #"{"version":2,"samples":[{"t":1781600000000,"org":"o","u":{"fh":10,"sd":20}},{"t":1781616700000,"org":"o","u":{"fh":70,"sd":30}}]}"#
     let desktopURL = root.appendingPathComponent("plan-usage-history.json")
     try desktopHistory.write(to: desktopURL, atomically: true, encoding: .utf8)
-    let desktop = ClaudeDesktopUsage.read(from: desktopURL)
-    try check(desktop?.fiveHourUsed == 70 && desktop?.sevenDayUsed == 30, "expected latest Claude desktop sample")
+    let desktop = ClaudeDesktopUsage.readSamples(from: desktopURL)
+    try check(desktop.last?.fiveHourUsed == 70 && desktop.last?.sevenDayUsed == 30, "expected latest Claude desktop sample")
     let desktopOnly = ClaudeUsageSummary(statusLine: nil, desktop: desktop, now: now)
     try check(desktopOnly?.fiveHour?.remainingPercent == 30 && desktopOnly?.fiveHour?.resetDate == nil,
               "expected desktop-only Claude 5-hour without reset time")
@@ -348,7 +368,7 @@ private func menuQuota(_ window: RateLimitWindow?, now: Date) -> String {
 private func menuQuota(_ window: ClaudeUsageSummary.WindowDisplay?, now: Date) -> String {
     QuotaFormatting.menuValue(
         remainingPercent: window?.remainingPercent, resetDate: window?.resetDate,
-        resetInferred: window?.resetInferred ?? false, now: now
+        resetInferred: window?.resetInferred ?? false, isEstimated: window?.isEstimated ?? false, now: now
     )
 }
 

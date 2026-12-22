@@ -1,6 +1,6 @@
 import Foundation
 
-/// Latest plan-usage sample written by the Claude desktop app.
+/// One plan-usage sample written by the Claude desktop app.
 ///
 /// The desktop app fetches plan usage at launch, when its menu bar icon is
 /// right-clicked, and every 15 minutes for 24 hours after such a right-click.
@@ -50,42 +50,42 @@ public struct ClaudeDesktopUsage: Equatable, Sendable {
         }
 
         let t: Double
+        let org: String?
         let u: Usage
     }
 
-    public static func read(from url: URL = historyURL) -> ClaudeDesktopUsage? {
+    /// All valid samples of the organization used last, oldest first.
+    public static func readSamples(from url: URL = historyURL) -> [ClaudeDesktopUsage] {
         guard let attributes = try? FileManager.default.attributesOfItem(atPath: url.path),
               let size = attributes[.size] as? Int, size <= maximumFileSize,
-              let data = try? Data(contentsOf: url) else { return nil }
+              let data = try? Data(contentsOf: url) else { return [] }
         return parse(data)
     }
 
-    static func parse(_ data: Data) -> ClaudeDesktopUsage? {
+    static func parse(_ data: Data) -> [ClaudeDesktopUsage] {
         guard let history = try? JSONDecoder().decode(History.self, from: data),
-              history.version == supportedVersion else { return nil }
+              history.version == supportedVersion else { return [] }
 
         func percent(_ value: Double?) -> Double? {
             guard let value, value.isFinite else { return nil }
             return min(100, max(0, value))
         }
 
-        var latest: ClaudeDesktopUsage?
-        for case let sample? in history.samples.map(\.sample) {
-            guard sample.t.isFinite, sample.t > 0 else { continue }
+        let samples = history.samples.compactMap(\.sample).compactMap { sample -> (org: String?, usage: ClaudeDesktopUsage)? in
+            guard sample.t.isFinite, sample.t > 0 else { return nil }
             let usage = ClaudeDesktopUsage(fiveHourUsed: percent(sample.u.fh),
                                            sevenDayUsed: percent(sample.u.sd),
                                            sampledAt: sample.t / 1000)
-            guard usage.fiveHourUsed != nil || usage.sevenDayUsed != nil else { continue }
-            if latest.map({ usage.sampledAt > $0.sampledAt }) ?? true {
-                latest = usage
-            }
-        }
-        return latest
+            return usage.fiveHourUsed != nil || usage.sevenDayUsed != nil ? (sample.org, usage) : nil
+        }.sorted { $0.usage.sampledAt < $1.usage.sampledAt }
+        // Another organization has its own usage and limits.
+        let org = samples.last?.org
+        return samples.filter { $0.org == org }.map(\.usage)
     }
 }
 
-/// Claude quota for display, combining the status-line snapshot with the
-/// Claude desktop app's usage sample when that sample is newer.
+/// Claude quota for display: the newest official value from the status-line snapshot or the
+/// Claude desktop app's samples, plus an estimate of the local Claude Code use since then.
 public struct ClaudeUsageSummary: Equatable, Sendable {
     public enum Source: Equatable, Sendable {
         case statusLine
@@ -97,10 +97,13 @@ public struct ClaudeUsageSummary: Equatable, Sendable {
         /// Nil when the reset time is unknown (desktop sample outside a known window).
         public let resetDate: Date?
         public let resetInferred: Bool
+        /// Local use since the last official value changed the number shown.
+        public var isEstimated = false
     }
 
     public let fiveHour: WindowDisplay?
     public let sevenDay: WindowDisplay?
+    /// Time and source of the last official value.
     public let updatedAt: Date
     public let updatedSource: Source
     /// The Claude desktop app has recorded usage samples, so it can refresh the data.
@@ -117,12 +120,16 @@ public struct ClaudeUsageSummary: Equatable, Sendable {
         desktopAvailable && now.timeIntervalSince(updatedAt) > Self.desktopRefreshHintAge
     }
 
-    public init?(statusLine: ClaudeQuota?, desktop: ClaudeDesktopUsage?, now: Date = Date()) {
-        guard statusLine != nil || desktop != nil else { return nil }
-        desktopAvailable = desktop != nil
+    /// `desktop` and `responses` must be sorted by time.
+    public init?(statusLine: ClaudeQuota?, desktop: [ClaudeDesktopUsage], responses: [ClaudeLocalResponse] = [],
+                 now: Date = Date()) {
+        // Samples dated after now were written while the clock was wrong.
+        let desktop = desktop.filter { $0.sampledDate <= now }
+        guard statusLine != nil || !desktop.isEmpty else { return nil }
+        desktopAvailable = !desktop.isEmpty
         let capturedAt = statusLine?.capturedAt
         // A desktop sample is used only when it is newer than the status-line snapshot.
-        let newerDesktop = desktop.flatMap { sample -> ClaudeDesktopUsage? in
+        let newerDesktop = desktop.last.flatMap { sample -> ClaudeDesktopUsage? in
             guard let capturedAt else { return sample }
             return sample.sampledAt > capturedAt ? sample : nil
         }
@@ -133,8 +140,16 @@ public struct ClaudeUsageSummary: Equatable, Sendable {
                                 sampledAt: newerDesktop?.sampledAt, length: Self.sevenDayLength, now: now)
         guard five.display != nil || seven.display != nil else { return nil }
 
-        fiveHour = five.display
-        sevenDay = seven.display
+        let estimator = ClaudeUsageEstimator(
+            responses: responses,
+            fiveHour: Self.officialValues(statusLine?.fiveHour, length: Self.fiveHourLength, capturedAt: capturedAt,
+                                          desktop, \.fiveHourUsed),
+            weekly: Self.officialValues(statusLine?.sevenDay, length: Self.sevenDayLength, capturedAt: capturedAt,
+                                        desktop, \.sevenDayUsed),
+            knownFiveHour: statusLine?.fiveHour, knownWeek: statusLine?.sevenDay
+        )
+        fiveHour = Self.adding(estimator.fiveHour(now: now.timeIntervalSince1970), to: five.display)
+        sevenDay = Self.adding(estimator.weekly(now: now.timeIntervalSince1970), to: seven.display)
         if let newerDesktop, five.fromDesktop || seven.fromDesktop {
             updatedAt = newerDesktop.sampledDate
             updatedSource = .desktop
@@ -144,6 +159,40 @@ public struct ClaudeUsageSummary: Equatable, Sendable {
         } else {
             return nil
         }
+    }
+
+    /// Every official value of one window kind, oldest first.
+    private static func officialValues(
+        _ stored: ClaudeQuota.Window?,
+        length: TimeInterval,
+        capturedAt: TimeInterval?,
+        _ samples: [ClaudeDesktopUsage],
+        _ used: KeyPath<ClaudeDesktopUsage, Double?>
+    ) -> [ClaudeUsageEstimator.Value] {
+        var values = samples.compactMap { sample in
+            sample[keyPath: used].map { ClaudeUsageEstimator.Value(time: sample.sampledAt, used: $0) }
+        }
+        // The capture time belongs to the value only inside its window. Otherwise the window had ended
+        // before and just stayed in the snapshot, or an idle session filled it in later.
+        if let stored, let capturedAt, capturedAt >= stored.resetsAt - length, capturedAt < stored.resetsAt {
+            values.append(.init(time: capturedAt, used: stored.usedPercentage))
+            values.sort { $0.time < $1.time }
+        }
+        return values
+    }
+
+    /// The estimate replaces the official display when it changes the number shown.
+    private static func adding(_ estimate: ClaudeUsageEstimator.Estimate?, to official: WindowDisplay?) -> WindowDisplay? {
+        guard let estimate, estimate.includesLocalUse else { return official }
+        let remaining = Int((100 - estimate.used).rounded())
+        let resetDate = estimate.resetsAt.map { Date(timeIntervalSince1970: $0) }
+        if let official {
+            // Usage only grows within a window, so its official value limits what can remain.
+            let isSameWindow = resetDate != nil && resetDate == official.resetDate
+            guard remaining != official.remainingPercent,
+                  !isSameWindow || remaining < official.remainingPercent else { return official }
+        }
+        return WindowDisplay(remainingPercent: remaining, resetDate: resetDate, resetInferred: false, isEstimated: true)
     }
 
     static func window(

@@ -18,10 +18,11 @@ public enum QuotaFormatting {
         remainingPercent: Int?,
         resetDate: Date?,
         resetInferred: Bool,
+        isEstimated: Bool = false,
         now: Date
     ) -> String {
         guard let remainingPercent else { return "--" }
-        let percent = "\(remainingPercent)%"
+        let percent = "\(isEstimated ? "~" : "")\(remainingPercent)%"
         if resetInferred { return "\(percent) (reset)" }
         guard let resetDate, resetDate > now,
               let countdown = resetCountdown(until: resetDate, now: now) else { return percent }
